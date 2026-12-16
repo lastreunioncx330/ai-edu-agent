@@ -1,14 +1,4 @@
 # -*- coding: utf-8 -*-
-"""
-启明 AI 智慧导师 · 修复版
-=========================
-在原稿基础上只修问题，不改产品定位与界面风格。主要修复项见文末 FIX 清单注释。
-
-本版新增：理工科 3D 曲面实时渲染（render_3d_surface 工具 + AST 白名单求值），
-并在回答正文里默认剥离代码块（编程类提问除外）。
-
-运行：streamlit run 启明AI_导师_修复版.py
-"""
 import os
 import io
 import json
@@ -30,22 +20,10 @@ import streamlit as st
 import streamlit.components.v1 as components
 import plotly.graph_objects as go
 from openai import OpenAI
-
-# RAG（教材知识库）依赖整条链路都很重：langchain + chromadb + sentence-transformers。
-# 本地临时演示不该因为没装它们就整站起不来，所以做成可选：
-# 没装 → 对话 / 3D / 语音 / 诊断报告照常，只是「教材知识库」那块显示为未启用。
-try:
-    from langchain_community.document_loaders import PyPDFLoader
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-    from langchain_community.embeddings import HuggingFaceEmbeddings
-    from langchain_community.vectorstores import Chroma
-    HAS_RAG = True
-except Exception:
-    PyPDFLoader = None
-    RecursiveCharacterTextSplitter = None
-    HuggingFaceEmbeddings = None
-    Chroma = None
-    HAS_RAG = False
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_community.embeddings import HuggingFaceEmbeddings
+from langchain_community.vectorstores import Chroma
 
 os.environ['HF_ENDPOINT'] = 'https://hf-mirror.com'
 
@@ -302,16 +280,7 @@ try:
 except Exception:
     api_key = os.getenv("DEEPSEEK_API_KEY", "sk-你的Kimi真实Key")
 
-# Key 里若带中文（占位符）会写进 HTTP 头，httpx 会在编码阶段抛 ascii 错误，
-# 那属于误导性报错。这里先兜住：构造客户端时统一换成纯 ASCII 占位。
-_safe_key = api_key if (api_key or "").isascii() else "sk-not-configured"
-client = OpenAI(api_key=_safe_key, base_url="https://api.moonshot.cn/v1")
-
-
-def llm_key_ok():
-    """真能发起请求的 Key 才算可用：非空、纯 ASCII、且不是模板占位符。"""
-    k = (api_key or "").strip()
-    return bool(k) and k.isascii() and not k.startswith("sk-你的")
+client = OpenAI(api_key=api_key, base_url="https://api.moonshot.cn/v1")
 
 INDUSTRY_DB = {
     "数据分析师": {"salary": "15k - 25k", "skills": ["SQL", "Python", "Tableau", "统计学"]},
@@ -1238,8 +1207,6 @@ def clear_vectorstore():
 
 @st.cache_resource(show_spinner="加载向量模型中...")
 def get_embeddings():
-    if not HAS_RAG:
-        raise RuntimeError("未安装 RAG 依赖（langchain-chroma / sentence-transformers）")
     return HuggingFaceEmbeddings(model_name="BAAI/bge-small-zh-v1.5")
 
 
@@ -1361,22 +1328,6 @@ QUIZ_SUBJECTS = {
 with st.sidebar:
     st.markdown("<h2 style='text-align: center; color: #2a5298;'>⚙️ 系统控制台</h2>",
                 unsafe_allow_html=True)
-
-    # ---------- 大模型 Key：本地不改文件也能跑 ----------
-    # 线上/secrets 里已经有真 Key 时这块完全不出现；没有则在侧边栏直接贴，仅存在本次会话内存里。
-    if (not api_key) or api_key.startswith("sk-你的") or api_key == "sk-你的Kimi真实Key":
-        st.warning("⚠️ 还没配置 Kimi API Key，直接对话会 401。把 Key 贴到下面即可用。")
-        _ui_key = st.text_input("Kimi API Key（sk- 开头）", type="password", key="ui_api_key",
-                                placeholder="sk-xxxxxxxx")
-        if _ui_key and _ui_key.strip():
-            st.session_state.runtime_api_key = _ui_key.strip()
-
-    if st.session_state.get("runtime_api_key") and st.session_state.runtime_api_key != api_key:
-        api_key = st.session_state.runtime_api_key
-        client = OpenAI(api_key=(api_key if api_key.isascii() else "sk-not-configured"),
-                        base_url="https://api.moonshot.cn/v1")
-        st.caption("✅ 已切到本次填写的 Key（只在这次运行内存里，不写文件）")
-
 
     if "current_session_id" not in st.session_state:
         st.session_state.current_session_id = str(uuid.uuid4())[:8]
@@ -1565,11 +1516,7 @@ with st.sidebar:
                                use_container_width=True, key="dl_report")
             with st.expander("📄 报告预览"):
                 st.markdown(report_text)
-
         st.divider()
-        st.markdown("#### 🧪 理工科可视化")
-        st.caption("3D 开关已移到侧边栏顶部「理工科 3D 渲染」，三种模式都能用。")
-
     # ---------- 模块 C：心理模式 ----------
     if app_mode == MODE_PSY:
         st.divider()
@@ -1621,14 +1568,7 @@ with st.sidebar:
                 st.info(f"👉 目标：**{st.session_state.current_target}**")
 
     # ---------- 通用：PDF 知识库 / 多模态图 ----------
-    if app_mode in (MODE_UNI, MODE_GK) and not HAS_RAG:
-        st.divider()
-        st.markdown("#### 📚 教材知识库")
-        st.caption("⚠️ 当前环境未安装 RAG 依赖，教材上传与向量检索暂不启用（对话、3D、语音、"
-                   "诊断报告均不受影响）。需要时执行：pip install pypdf langchain-community "
-                   "langchain-text-splitters chromadb sentence-transformers")
-
-    if app_mode in (MODE_UNI, MODE_GK) and HAS_RAG:
+    if app_mode in (MODE_UNI, MODE_GK):
         st.divider()
         st.markdown("#### 📚 教材知识库")
         uploaded_files = st.file_uploader("上传 PDF", type="pdf", accept_multiple_files=True,
@@ -1797,27 +1737,6 @@ def _is_rate_limit(err):
     return "429" in s or "rate_limit" in s or "too many requests" in s
 
 
-def friendly_llm_error(e):
-    """把模型接口的英文异常翻译成能照着做的中文提示，避免只甩一个 401/404 堆栈。"""
-    s = str(e)
-    low = s.lower()
-    if "401" in s or "unauthorized" in low or "invalid_api_key" in low or "invalid authentication" in low:
-        return ("🔑 **Key 无效或没配置**：在左侧侧边栏「Kimi API Key」输入框贴一个 sk- 开头的有效 Key，"
-                "或写进 `.streamlit/secrets.toml` 的 `DEEPSEEK_API_KEY` 后重启服务。")
-    if "model" in low and ("not found" in low or "does not exist" in low or "not_found" in low
-                           or "invalid model" in low or "404" in s):
-        return (f"❌ **模型名 `{MODEL_NAME}` 在你的账号下不可用**：登录 platform.moonshot.cn，"
-                "在「模型列表 / 文档」里确认真实可用名字，再改代码顶部的 `MODEL_NAME`。")
-    if "402" in s or "insufficient" in low or "balance" in low or "quota" in low:
-        return "💳 **账号余额或额度不足**：去 platform.moonshot.cn 充值或换一个可用 Key。"
-    if "429" in s or "rate" in low:
-        return "⏳ **请求太频繁**：已经自动重试过 3 次，等半分钟再发。"
-    if "timeout" in low or "connection" in low or "timed out" in low or "ssl" in low:
-        return ("🌐 **连不上模型服务**：检查本机能正常打开 platform.moonshot.cn；"
-                "公司/校园网或代理常拦 api.moonshot.cn。")
-    return f"💥 调用失败：{s}"
-
-
 def call_stream(messages, tools_spec=None):
     """单轮流式调用，返回 (正文, tool_calls 列表)。429 时按 5/15/45 秒退避重试。"""
     delays = [5, 15, 45]
@@ -1865,13 +1784,6 @@ if not prompt and st.session_state.get("pending_prompt"):
 if prompt:
     if any(w in prompt for w in HARD_BLOCK_WORDS):
         st.error("⚠️ 您的输入包含违规内容，已被系统安全拦截。")
-        st.stop()
-
-    # 没有可用 Key 时不进入对话流程：既不发请求（避免一堆英文堆栈），也不把这条消息写进历史
-    if not llm_key_ok():
-        st.error("🔑 **还没配置可用的 Kimi API Key。** 在左侧侧边栏「Kimi API Key」输入框贴一个 "
-                 "sk- 开头的 Key，再发一次；或写进 `.streamlit/secrets.toml` 的 "
-                 "`DEEPSEEK_API_KEY` 后重启服务。这不是程序坏了。")
         st.stop()
 
     crisis = any(w in prompt for w in CRISIS_WORDS)
@@ -1972,7 +1884,7 @@ if prompt:
             try:
                 content, tool_calls = call_stream(payload, tools_spec)
             except Exception as e:
-                st.error(friendly_llm_error(e))
+                st.error(f"💥 调用失败：{e}")
                 break
 
             if content:
@@ -2062,90 +1974,4 @@ with st.expander("🛠️ 开发者调试窗口"):
     else:
         st.warning("⚠️ RAG 本地知识库未加载")
     st.write(f"**六维能力分：** {st.session_state.ability_scores}")
-
-# ==========================================================
-# FIX 清单（对照原稿）
-# 1. NameError：combined_context / retrieved_docs_with_scores 从未赋值 → 补齐 retrieve_knowledge()
-# 2. 工具调用循环：for + continue 会在第 3 轮后无输出退出 → 改 while 语义的定长循环 + final_text
-# 3. 系统提示词污染：messages.copy() 是浅拷贝，反复 += 会让 session_state 里的 system 膨胀 → 深拷贝重建
-# 4. 模式分支重复：教务/题库整段复制两遍，易改一处漏一处 → 合并为 MODE_UNI/MODE_GK 共用块
-# 5. 模式名写死字符串 → 统一常量，避免拼错导致分支永不命中
-# 6. 敏感词把"自杀"拦截 → 危机词改为不拦截、直出热线，真正违规词才 block
-# 7. persona 回退不生效（改了局部变量没改控件值）→ 每种模式独立 key，选项即合法值
-# 8. 换角色时 st.rerun() 造成多余刷新/闪断 → 直接同步系统提示词，不 rerun
-# 9. 页码 0 基（PyPDFLoader）→ _page_label() 统一 +1
-# 10. get_learning_path / get_college_info 硬编码返回，未用 INDUSTRY_DB/COLLEGE_DB → 改为查表并给兜底
-# 11. uploaded_images 用 locals() 判断，心理模式下未定义 → 存 session_state.dialog_images
-# 12. 情绪粉碎机重复定义 clear_vent/clear_vent_text → 只保留一个回调
-# 13. PDF 解析无 try/finally，异常时临时文件残留 → 包 finally 清理；解析空文本时明确报错
-# 14. 原 3D 分支挂在"工科3D建模辅助"模式上，而该模式不在列表里 → 永远不可达，已重写为独立工具
-# 15. 429 重试固定 20 秒 → 改 5/15/45 指数退避，且失败后不再静默空白
-# 16. sqlite 连接散落各处 → 统一 _conn()，DB 路径基于脚本目录，避免换工作目录丢数据
-#
-# 【新增】理工科 3D 曲面实时渲染
-# 17. render_3d_surface 作为 Function Calling 工具挂进大学模式，模型调用后当场画出 z=f(x,y)
-# 18. 原实现用 eval(模型返回的字符串) → 直接执行任意代码；改为 AST 白名单求值，
-#     只允许 x / y / 常量 / sin·cos·exp·sqrt 等数学函数与四则运算，拒绝属性访问与调用其他函数
-# 19. 回答正文默认剥离 ``` 代码块（演示时不出现源码）；用户明确问编程/报错/脚本时保留
-#
-# 【修复】回答区冒出源码 / Streamlit 对象演染（截图那坨 DeltaGenerator、_provided_cursor）
-# 20. render_answer 内部逐段 try/except + 入参强制转 str：它的任何异常都不再抛给 Streamlit
-# 21. clean_answer 增加 sanitize_text：整行剔除 Streamlit 内部痕迹，并截断未闭合的 ``` 围栏
-#     （模型写漏结尾围栏时，markdown 会把后面所有内容渲染成灰底代码块）
-# 22. 历史回放也走清洗，旧会话里的脏内容不会再被贴出来；全局 showErrorDetails=type，
-#     即便有漏网异常也只显示类型，不显示源码堆栈
-#
-# 【新增】语音交互（Kimi 官方明确不支持 ASR/TTS，故 ASR 走讯飞、朗读走浏览器）
-# 23. 语音输入：讯飞「语音听写」WebSocket v2 接口，HMAC-SHA256 签名；识别文本直接塞进
-#     pending_prompt，与打字输入共用同一条链路（RAG / 工具调用 / 3D / 危机词拦截全部照旧生效）
-# 24. 录音格式归一：浏览器给的 wav 可能是 44.1k 立体声，用 wave + numpy 转 16k/16bit/单声道 PCM，
-#     不用 audioop（Python 3.13 已移除该模块，线上环境不可依赖）
-# 25. 签名时间戳自己拼 RFC1123 英文格式：strftime 的 %a/%b 在中文本地化环境下会输出「周一/12月」，
-#     直接导致讯飞鉴权失败
-# 26. 回答朗读：浏览器 speechSynthesis，回答下方一个 🔊 按钮（点击即发声，无需外网、不计费）；
-#     错误全部映射成人话（401 核对密钥、10163 没听清、11201 超额），失败绝不影响对话继续
-#
-# 【修复】3D 根本没画出来（反馈："并没有生成3D模型"）
-# 27. 工具挂载条件由「大学模式 + 开关」改为只看开关：原来一切到心理/高中模式就静默失效，
-#     模型手上没有工具却照样说"已经为你渲染了"
-# 28. 新增 render_3d_shape：z=f(x,y) 是单值曲面，根本画不出闭合球体/足球，
-#     故补参数曲面（球体/足球/圆锥/圆柱/圆环），与曲面工具分开
-# 29. 足球：以正二十面体 12 顶点做球面 Voronoi 胞并收缩，得到 12 块五边形贴片
-#     （覆盖率 30.7%，与真实足球的 30%–34% 一致），不是 12 个圆点
-# 30. 工具执行包 try/except：任何异常只弹一条警告并把原因回传给模型，不再中断整段对话
-# 31. 系统提示词明确：必须先调用工具、拿到【3D渲染成功】才能说"已渲染"，禁止空口宣称
-# 32. 侧边栏新增「手动渲染·演示兜底」：不经过模型也能一键出图，现场模型抽风也有图可看
-#
-# 【新增】心理模式情绪路由（按用户给的提示词结构落地）
-# 33. 三个心理角色换成带【工作流】的版本：共情反射 / CBT-ABC 拆解 / 树洞陪伴，保留热线红线
-# 34. 按本轮情绪词动态注入策略（stress → 先共情禁止讲道理；advice → 拆成因 + 给动作），
-#     只作用于本次请求的 system，不写回 session，避免提示词越滚越长
-#
-# 【修复】语音连接失败（"连接讯飞失败：socket is already closed."）
-# 35. 老协议 iat v2 的帧里去掉 speech_timeout 这类只属于别的产品的参数，
-#     只保留 language / domain / accent / vad_eos，避免被服务端判为参数非法后直接断连
-# 36. 新增「语音听写大模型 V2.0」协议分支（header/parameter/payload），
-#     按 HOST 或 DOMAIN 自动切换——原来只实现了老 iat v2，产品对不上就必然断连
-# 37. 服务端返回的错误帧现在会被读出来并翻译成人话（10105 参数/服务未开通、10106 参数非法、
-#     10163 没听清、11201 超额…），不再只剩一句 socket closed
-#
-# 【修复】11201 / licc failed（自检实测：握手成功、返回 code=11201 message=licc failed）
-# 38. 11201 不再笼统写"今日调用量已超限"：带 licc failed / license 字样的直接判定为
-#     「该 AppID 没开通这一款产品」——密钥有效、地址也通，缺的是服务授权
-# 39. 三套入口（流式版 iat v2 / 大模型 V2.0 / 多语种 niche）全部内置为候选，
-#     识别时按「上次成功的 → 当前配置 → 其余」顺序自动回退，用户的密钥属于哪一款都能自己试出来，
-#     不用再改 secrets；成功的入口记在 session，后续一句话只走那一个
-#
-# 【调整】按用户要求去掉侧边栏「讯飞连接自检」，并补三项交互/交付能力
-# 40. 移除「🔍 讯飞连接自检」展开区及其 xfyun_selftest()：连不通时的定位信息改为
-#     直接在识别失败提示里给出（三套入口各自的 code 与被拒原因），不再占侧边栏版面
-# 41. 语音输入不再"识别完就直接发"：转写结果先进草稿框，用户可改字、可一键删除，
-#     点「发送这句」才真正进对话链路（草稿为空时提示，不会误发空消息）
-# 42. 朗读控件从单按钮改为 播放 / 暂停·继续 / 停止 三键：暂停时按钮变「▶ 继续」，
-#     停止即 cancel()，读完后自动复位
-# 43. 新增「🧾 诊断报告导出」：把六维分、评级、薄弱项、7 天行动步骤（含验收标准）、
-#     推荐岗位与匹配度、院校参考整理成 Markdown，可预览、可下载（.md，文件名带时间戳）
-# 44. 报告口径写进正文：六维分来自本会话交互行为累积、不是标准化测评；匹配度取相关三维均值，
-#     可复算；院校数据标注为内置演示值，真实填报以省考试院为准
-
 
